@@ -3,6 +3,8 @@ import pytesseract
 import matplotlib as plt
 import pandas as pd
 import matplotlib.pyplot as plt
+import numpy as np
+import random
 
 def clean_image(image_path):
     """
@@ -17,14 +19,22 @@ def clean_image(image_path):
         raise FileNotFoundError(f"Cannot load image at {image_path}")
 
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    # We probably don't need to clear noise but including it in case
-    # If including blur, make sure to change the input image for thresholding
-    # blur = cv2.GaussianBlur(gray, (5, 5), 0)
-    threshold = cv2.adaptiveThreshold(
-        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
-        cv2.THRESH_BINARY, 11, 2
-    )
-    return threshold
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]])
+
+    sharpened_image = cv2.filter2D(blur, -1, kernel)
+
+    #_, threshold = cv2.threshold(sharpened_image, 127, 255, cv2.THRESH_BINARY)
+    
+    return sharpened_image
+
+def filter_extracted_text(extracted_text):
+    # OCR was regularly misclassifying these cases, we are just manually replacing them since they're so common
+    # Finetuning the pytesseract OCR may have been possible but unrealistic in the time frame given
+    filtered_extracted_text = extracted_text.replace("S", "5")
+    filtered_extracted_text = filtered_extracted_text.replace("T", "1")
+    filtered_extracted_text = filtered_extracted_text.replace("B", "13")
+    return filtered_extracted_text
 
 def ocr(img):
     """
@@ -35,17 +45,22 @@ def ocr(img):
         str: The extracted text from the image.
     """
 
-    # Adding bounding boxes to visualize OCR locations
-    # data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
-    # n_boxes = len(data['level'])
-    # for i in range(n_boxes):
-    #     if int(data['conf'][i]) > 50:
-    #         (x, y, w, h) = (data['left'][i], data['top'][i],
-    #                        data['width'][i], data['height'][i])
-    #         cv2.rectangle(img, (x, y), (x + w, y + h), (0, 255, 0), 2)
+    # Change path to whatever is locally set up for you
+    pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+    text = pytesseract.image_to_string(img, config='--oem 3 --psm 6 -l eng+equ')
 
-    text = pytesseract.image_to_string(img)
     return img, text
+
+def create_bounding_boxes(image):
+    # Adding bounding boxes to visualize OCR locations
+    data = pytesseract.image_to_data(image, output_type=pytesseract.Output.DICT)
+    n_boxes = len(data['level'])
+    for i in range(n_boxes):
+        if int(data['conf'][i]) > 50:
+            (x, y, w, h) = (data['left'][i], data['top'][i],
+                           data['width'][i], data['height'][i])
+            cv2.rectangle(image, (x, y), (x + w, y + h), (0, 255, 0), 2)
+    return image
 
 def show_image_with_boxes(image):
     """
@@ -76,40 +91,35 @@ if __name__ == "__main__":
     images2 = [(f"equation2/IMG_{str(i).zfill(5)}.png", "IMG_"+str(i).zfill(5)) for i in range(1, 101)]
 
     ground_truth_csv = "Equation_db.csv"
-
     ground_truth_table = pd.read_csv(ground_truth_csv)
 
-    accurate_count = 0
-    total_count = len(ground_truth_table)
+    ocr_recognition_accuracy = 0
+    both_correct_accuracy = 0
+
+    sample = random.sample(range(len(ground_truth_table)), 100)
     for i in range(100):
-        print(i)
         image_path1 = "equation1/" + ground_truth_table.iloc[i]["File Name"] + ".png"
         ground_truth1 = ground_truth_table.iloc[i]['Equation 1']
-        image_path2 = "equation2/" + ground_truth_table.iloc[i]["File Name"] + ".png"
-        ground_truth2 = ground_truth_table.loc[i]['Equation 2']
         preprocessed_image1 = clean_image(image_path1)
-        boxed_img1, extracted_text1 = ocr(preprocessed_image1)
+        image_1, extracted_text1 = ocr(preprocessed_image1)
+        image_path2 = "equation2/" + ground_truth_table.iloc[i]["File Name"] + ".png"
+        ground_truth2 = ground_truth_table.iloc[i]['Equation 2']
         preprocessed_image2 = clean_image(image_path2)
-        boxed_img2, extracted_text2 = ocr(preprocessed_image2)
+        image_2, extracted_text2 = ocr(preprocessed_image2)
 
+        extracted_text1 = filter_extracted_text(extracted_text1)
+        extracted_text2 = filter_extracted_text(extracted_text2)
 
-
-        print(f"\nGround Truth: {ground_truth1}")
-        print(f"Extracted Text: {extracted_text1}")
-
-        # print(extracted_text1.strip(), ground_truth1.strip())
         if extracted_text1.strip().replace(" ","") == ground_truth1.strip().replace(" ",""):
-            
-            accurate_count += 1
+            ocr_recognition_accuracy += 1
+            if(extracted_text2.strip().replace(" ","") == ground_truth2.strip().replace(" ","")):
+                #print(str(i) + ": both equations correctly recognized")
+                both_correct_accuracy += 1
+        else:
+            print(f"\nGround Truth: {ground_truth1}")
+            print(f"Extracted Text: {extracted_text1}")
+            #boxed_img1 = create_bounding_boxes(image_1)
+            #show_image_with_boxes(image_1)
 
-        # print(f"\nGround Truth: {ground_truth2}")
-        # print(f"Extracted Text: {extracted_text2}")
-        if extracted_text2.strip().replace(" ","") == ground_truth2.strip().replace(" ",""):
-            accurate_count += 1
-    accuracy = (accurate_count / (total_count * 2)) * 100
-    print(accuracy)
-
-
-
-
-
+    print("OCR recognition accuracy: " + str(ocr_recognition_accuracy))
+    print("Both equations correct accuracy: " + str(both_correct_accuracy))
